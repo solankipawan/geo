@@ -1,11 +1,12 @@
 use std::{cmp::Ordering, ops::ControlFlow};
 
-use geo_types::{Coord, Line, MultiPolygon};
+use geo_types::{Coord, Line, LineString, MultiPolygon};
 use sif_itree::ITree;
 
 use crate::algorithm::kernels::Kernel;
 use crate::coordinate_position::CoordPos;
 use crate::intersects::value_in_between;
+use crate::winding_order::{Winding, WindingOrder};
 use crate::{GeoNum, LinesIter, Orientation};
 
 /// A Y-coordinate wrapper that implements `Ord` for use in the interval tree.
@@ -100,22 +101,39 @@ pub struct IntervalTreeMultiPolygon<T: GeoNum> {
 
 impl<T: GeoNum> IntervalTreeMultiPolygon<T> {
     pub fn new(mp: &MultiPolygon<T>) -> Self {
-        // Chain all exterior and interior line segments from all polygons
-        let segments =
-            mp.0.iter()
-                .flat_map(|polygon| {
-                    polygon.exterior().lines_iter().chain(
-                        polygon
-                            .interiors()
-                            .iter()
-                            .flat_map(|interior| interior.lines_iter()),
-                    )
-                })
-                .map(|line| Self::create_segment(line));
+        // Chain all exterior and interior line segments from all polygons. The winding number
+        // adds up over all rings, so orient exteriors counter-clockwise and interiors clockwise,
+        // for a hole to cancel its exterior whatever the winding of the input.
+        let segments = mp.0.iter().flat_map(|polygon| {
+            let exterior =
+                Self::oriented_segments(polygon.exterior(), WindingOrder::CounterClockwise);
+            let interiors = polygon
+                .interiors()
+                .iter()
+                .flat_map(|interior| Self::oriented_segments(interior, WindingOrder::Clockwise));
+            exterior.chain(interiors)
+        });
 
         Self {
             y_interval_tree: ITree::new(segments),
         }
+    }
+
+    /// The segments of `ring`, directed so that the ring has the given `winding_order`.
+    fn oriented_segments(
+        ring: &LineString<T>,
+        winding_order: WindingOrder,
+    ) -> impl Iterator<Item = sif_itree::Item<YValue<T>, YIntervalSegment<T>>> + '_ {
+        let reverse = ring
+            .winding_order()
+            .is_some_and(|current| current != winding_order);
+        ring.lines_iter().map(move |line| {
+            Self::create_segment(if reverse {
+                Line::new(line.end, line.start)
+            } else {
+                line
+            })
+        })
     }
 
     fn create_segment(line: Line<T>) -> sif_itree::Item<YValue<T>, YIntervalSegment<T>> {

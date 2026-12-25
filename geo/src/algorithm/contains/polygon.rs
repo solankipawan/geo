@@ -185,6 +185,8 @@ impl_contains_geometry_for!(MultiPolygon<T>);
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::Intersects;
+    use crate::winding_order::Winding;
     use crate::{Convert, MultiPoint, Relate, coord, polygon, wkt};
 
     fn make_test_pts() -> [Coord<f64>; 7] {
@@ -335,6 +337,56 @@ mod test {
         assert!(!hollow_square_index.contains(&Coord { x: 0.0, y: 0.0 }));
         // Point in the solid part should be contained
         assert!(hollow_square_index.contains(&Coord { x: 1.5, y: 0.0 }));
+    }
+
+    #[test]
+    fn test_hollow_square_same_winding() {
+        // Non-standard winding: exterior shell and interior ring wound the same way
+        let ccw = wkt!(MULTIPOLYGON(((-2.0 -2.0,2.0 -2.0,2.0 2.0,-2.0 2.0,-2.0 -2.0),(-1.0 -1.0,1.0 -1.0,1.0 1.0,-1.0 1.0,-1.0 -1.0))));
+        let cw = wkt!(MULTIPOLYGON(((-2.0 -2.0,-2.0 2.0,2.0 2.0,2.0 -2.0,-2.0 -2.0),(-1.0 -1.0,-1.0 1.0,1.0 1.0,1.0 -1.0,-1.0 -1.0))));
+        for hollow_square in [ccw, cw] {
+            let in_hole = Coord { x: 0.0, y: 0.0 };
+            let in_solid = Coord { x: 1.5, y: 0.0 };
+            let index = IntervalTreeMultiPolygon::new(&hollow_square);
+            assert!(!index.contains(&in_hole));
+            assert!(!index.intersects(&in_hole));
+            assert!(index.contains(&in_solid));
+            assert!(index.intersects(&in_solid));
+
+            assert!(!hollow_square.contains(&MultiPoint::from(vec![in_hole])));
+            assert!(hollow_square.contains(&MultiPoint::from(vec![in_solid])));
+        }
+    }
+
+    #[test]
+    fn test_polygon_in_hole_of_other_polygon() {
+        // An island in the hole of another polygon, for every combination of ring windings
+        let ring = |r: f64, ccw: bool| {
+            let mut ring = Rect::new((-r, -r), (r, r)).to_polygon().into_inner().0;
+            if ccw {
+                ring.make_ccw_winding();
+            } else {
+                ring.make_cw_winding();
+            }
+            ring
+        };
+        for windings in 0..8 {
+            let is_ccw = |bit: u8| windings & (1 << bit) != 0;
+            let mp = MultiPolygon::new(vec![
+                Polygon::new(ring(3.0, is_ccw(0)), vec![ring(2.0, is_ccw(1))]),
+                Polygon::new(ring(1.0, is_ccw(2)), vec![]),
+            ]);
+            let index = IntervalTreeMultiPolygon::new(&mp);
+            for x in [0.0, 0.5, 1.0, 1.5, 2.0, 2.5, 3.0, 3.5] {
+                let coord = Coord { x, y: 0.0 };
+                assert_eq!(index.contains(&coord), mp.contains(&coord), "{mp:?} {x}");
+                assert_eq!(
+                    index.intersects(&coord),
+                    mp.intersects(&coord),
+                    "{mp:?} {x}"
+                );
+            }
+        }
     }
 
     #[test]
